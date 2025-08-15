@@ -1,0 +1,152 @@
+#!/usr/bin/env bash
+set -euo pipefail
+trap 'echo "❌ Error on line $LINENO" >&2' ERR
+
+# ========= Default values =========
+THREADS=8
+OUTDIR="teloria_out"
+RUN_MODULES="all"
+FASTA=""
+TR_unit_list=""
+
+# ========= Parse named flags =========
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    -f|--fasta)
+      FASTA="$2"
+      shift 2
+      ;;
+    -t|--tr)
+      TR_unit_list="$2"
+      shift 2
+      ;;
+    -p|--threads)
+      THREADS="$2"
+      shift 2
+      ;;
+    -o|--outdir)
+      OUTDIR="$2"
+      shift 2
+      ;;
+    -m|--modules)
+      RUN_MODULES="$2"
+      shift 2
+      ;;
+    -h|--help)
+      echo "Usage: $0 --fasta|-f genome.fa --tr|-t telomeric_repeats.txt [--threads|-p 8] [--outdir|-o ./teloria_out] [--modules|-m tbg]"
+      echo "  Specifically, \"--modules|-m tbg\": t = tidk, b = barrnap, g = gaps"
+      exit 0
+      ;;
+    -*)
+      echo "❌ Unknown option: $1"
+      echo "Use --help to see available options."
+      exit 1
+      ;;
+    *)
+      echo "❌ Unexpected positional argument: $1"
+      echo "Use --help to see correct usage."
+      exit 1
+      ;;
+  esac
+done
+
+# ========= Validate required parameters =========
+if [[ -z "$FASTA" || -z "$TR_unit_list" ]]; then
+  echo "❌ Missing required input: --fasta|-f and --tr|-t are required."
+  exit 1
+fi
+
+if [ ! -f "$FASTA" ]; then
+  echo "❌ FASTA file not found: $FASTA"
+  exit 1
+fi
+
+if [ ! -f "$TR_unit_list" ]; then
+  echo "❌ Repeat list file not found: $TR_unit_list"
+  exit 1
+fi
+
+if ! [[ "$THREADS" =~ ^[0-9]+$ ]]; then
+  echo "❌ Invalid thread number: $THREADS"
+  exit 1
+fi
+
+command -v parallel >/dev/null 2>&1 || {
+  echo "❌ GNU parallel is not installed or not in PATH." >&2
+  exit 1
+}
+
+# ========= Setup =========
+mkdir -p "$OUTDIR/tidk_out" "$OUTDIR/barrnap_out" "$OUTDIR/gaps_out"
+
+# ========= Utility =========
+# should_run() {
+#   [[ "$RUN_MODULES" == "all" ]] || [[ ",$RUN_MODULES," == *",$1,"* ]]
+# }
+
+should_run() {
+  [[ "$RUN_MODULES" == "all" ]] && return 0
+
+  case "$1" in
+    tidk)   [[ "$RUN_MODULES" == *t* ]] ;;
+    barrnap)[[ "$RUN_MODULES" == *b* ]] ;;
+    gaps)   [[ "$RUN_MODULES" == *g* ]] ;;
+    *)      return 1 ;;
+  esac
+}
+
+
+# ========= Name simplification =========
+BASENAME=$(basename "$FASTA" .fa)
+BASENAME=$(basename "$BASENAME" .fasta)
+simp_id=${BASENAME%_assembly}
+simp_id=${simp_id%_check}
+simp_id=${simp_id%.canu}
+
+echo "🔁 Processing: $FASTA (ID = $simp_id)"
+
+# ========= 1. tidk search =========
+if should_run tidk; then
+  echo "▶ Running TIDK..."
+  # source /netscratch/dep_tsiantis/grp_tsiantis/1_CURRENT_LAB_MEMBERS/ywang2/software_pkg/miniforge3/etc/profile.d/conda.sh
+  # eval "$(mamba shell hook --shell bash)"
+  # mamba activate tidk_env
+
+  TR_THREADS=$THREADS
+  TR_COUNT=$(wc -l < "$TR_unit_list")
+
+  if (( THREADS > TR_COUNT )); then
+    echo "⚠️  Only $TR_COUNT TRs found, reducing threads to $TR_COUNT"
+    TR_THREADS=$TR_COUNT
+  fi
+  
+  cat "$TR_unit_list" | parallel --will-cite  --jobs "$TR_THREADS" "
+    TR={}
+    echo '🧬 TIDK: ${simp_id} with repeat \$TR'
+    tidk search -s \"\$TR\" --dir \"${OUTDIR}/tidk_out/\" -w 100000 -o \"\$TR.${simp_id}\" \"${FASTA}\"
+  "
+
+  # mamba deactivate
+fi
+
+# ========= 2. barrnap =========
+if should_run barrnap; then
+  echo "▶ Running barrnap..."
+  # mamba activate barrnap_env
+  echo "🔬 Barrnap: $FASTA → $OUTDIR/barrnap_out/${BASENAME}.gff"
+  barrnap --kingdom euk --threads "$THREADS" "$FASTA" > "$OUTDIR/barrnap_out/${BASENAME}.gff"
+  # mamba deactivate
+fi
+
+# ========= 3. gfastats (gaps) =========
+if should_run gaps; then
+  echo "▶ Running gfastats..."
+  # mamba activate gfastats
+  echo "📉 Gaps: $FASTA → $OUTDIR/gaps_out/${BASENAME}.gaps.bed"
+  gfastats "$FASTA" -j "$THREADS" --out-coord g | awk '$3 - $2 >= 100' > "$OUTDIR/gaps_out/${BASENAME}.gaps.bed"
+  # mamba deactivate
+fi
+
+echo "✅ Done: $simp_id"
+echo "🎉 All selected modules completed for: $simp_id"
+echo "🧾 Parameters used: threads=$THREADS | modules=$RUN_MODULES | outdir=$OUTDIR"

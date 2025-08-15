@@ -1,0 +1,12 @@
+name: teloria_env
+channels:
+  - bioconda
+  - conda-forge
+dependencies:
+  - python=3.11
+  - tidk=0.2.65
+  - barrnap=0.9
+  - gfastats=1.3.11
+  - parallel=20250622
+  - coreutils=8.25
+  - gawk=5.3.1
